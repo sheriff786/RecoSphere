@@ -138,3 +138,64 @@ def test_admin_paths_follow_the_engines_namespace(monkeypatch):
     assert pipeline_paths(cfg).namespace == "demo/x"
     monkeypatch.setenv("MODEL_REGISTRY", "local")
     assert pipeline_paths(cfg).namespace is None
+
+
+POLICY_TEST = """name: slots-policy
+salt: slots-policy-v1
+arms:
+  - {name: control, model: production, traffic: 0.5}
+  - {name: no_new_slots, model: production, traffic: 0.5, new_item_slots: 0}
+"""
+
+
+def _local_production_elsewhere(tmp_path, monkeypatch, run_id="local-old"):
+    """A local production.json that names ANOTHER run than the S3 pointer (the real laptop after the AWS move)."""
+    root = tmp_path / "repo" / "models" / "Video_Games"
+    (root / "runs" / run_id).mkdir(parents=True)
+    (root / "runs" / run_id / "ranker.txt").write_text(run_id)
+    (root / "production.json").write_text(json.dumps({"run_id": run_id, "path": f"runs/{run_id}"}))
+    monkeypatch.setenv("RANKFORGE_REPO", str(tmp_path / "repo"))
+
+
+def test_ab_production_arm_is_the_model_the_engine_serves_not_the_local_file(env, tmp_path, monkeypatch):
+    """The bug: in S3 mode the treatment arm `production` loaded the LOCAL production.json's model."""
+    import os
+    from pathlib import Path
+    _, _, publish, manager = env
+    _local_production_elsewhere(tmp_path, monkeypatch)
+    Path(os.environ["EXPERIMENT_CONFIG"]).write_text(POLICY_TEST)
+    publish("a")
+    mgr = manager()
+    arm = mgr.experiments.recs["no_new_slots"]
+    assert mgr.experiments.error is None
+    assert arm.loaded == mgr.current.loaded == "a"                       # same bytes as control, from S3
+    assert arm.model_dir == mgr.current.model_dir and arm.gold_dir == mgr.current.gold_dir
+    assert mgr.info()["experiment_warning"] is None
+
+
+def test_ab_warns_when_s3_production_moves_during_the_experiment(env):
+    import os
+    from pathlib import Path
+    _, _, publish, manager = env
+    Path(os.environ["EXPERIMENT_CONFIG"]).write_text(POLICY_TEST)
+    publish("a")
+    mgr = manager()
+    publish("b")
+    mgr.tick()                                                          # control follows the hot swap ...
+    assert mgr.current.loaded == "b" and mgr.experiments.recs["no_new_slots"].loaded == "a"   # ... the arm is pinned
+    w = mgr.info()["experiment_warning"]
+    assert w and "a -> b" in w
+
+
+def test_ab_run_arm_missing_locally_is_fetched_from_the_registry(env, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    _, _, publish, manager = env
+    monkeypatch.setenv("RANKFORGE_REPO", str(tmp_path / "empty-repo"))   # this machine has no run folders
+    publish("a")
+    publish("cand", promote=False)
+    Path(os.environ["EXPERIMENT_CONFIG"]).write_text(POLICY_TEST.replace(
+        "{name: no_new_slots, model: production, traffic: 0.5, new_item_slots: 0}",
+        "{name: treatment, model: runs/cand, traffic: 0.5}"))
+    mgr = manager()
+    assert mgr.experiments.error is None and mgr.experiments.recs["treatment"].loaded == "cand"

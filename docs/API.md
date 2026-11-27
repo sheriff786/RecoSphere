@@ -250,8 +250,10 @@ Liveness + what is being served. Used by the Docker healthcheck, the e2e global 
 Response fields: `status, category, store (redis|memory), users, items, t_ref, model_run, model_dir,
 model_loaded_at, emb_version, index, index_knob, retrieval_variant, ranker_iterations, cold_user_fallback,
 new_item_slots, item_types` (counts per type), `item_types_source` (from `Recommender.info`) and `reloads, last_reload_error, watch_seconds, model_source
-(local|s3), production_version, experiment, experiment_error, experiment_warning` (from `ModelManager.info` /
-`ExperimentManager.info`). With `MODEL_REGISTRY=s3` (P2 phase C) `model_dir` is the verified copy in
+(local|s3), production_version, experiment, experiment_error, experiment_warning, experiment_models` (from
+`ModelManager.info` / `ExperimentManager.info`). `experiment_models` = per arm `{model_run, model_dir}`: what each
+arm really serves. A `production` arm is a pinned copy of the model the engine serves (local or S3), and
+`experiment_warning` fires when that production moves during the experiment. With `MODEL_REGISTRY=s3` (P2 phase C) `model_dir` is the verified copy in
 `MODEL_CACHE_DIR`, `production_version` the S3 pointer's version, and `last_reload_error` names a refused run
 (unfinished upload, a file whose sha256 differs, a manifest that is not the promoted one) while the previous model
 keeps serving.
@@ -502,6 +504,7 @@ The first admin is created outside HTTP: `ADMIN_PASSWORD=... python -m app_api.c
 | 2026-11-15 | First version: 15 engine endpoints, 9 web API routes. |
 | 2026-11-17 | P1 phase A: new service app_api (section 3) with `GET /health`. |
 | 2026-11-17 | P1 phase D: app_api auth, library, plays, feedback and admin audit routes; service token + session id headers. |
+| 2026-11-28 | `/health` gets `experiment_models`; A/B `production` arms follow the engine's own model (S3 mode), not the local `production.json`. |
 | 2026-11-19 | Cards get `image` (real cover); `/catalog/items` also `image_hires` + `gallery`; `/health` gets `item_media`. |
 | 2026-11-19 | P2 phase C: `/health` gets `model_source` + `production_version`; with `MODEL_REGISTRY=s3` the engine serves the S3 pointer's run (fetched + verified) and `/admin/rollback` moves the S3 pointer. |
 | 2026-11-18 | P1 phase G: engine `exclude` on `/recommend`, `/explain`, `/catalog/popular`, `/catalog/similar`, `/users/{id}/fresh`; web `POST`/`DELETE /api/not-interested`, `GET /api/admin/audit`; rollback is audited. |

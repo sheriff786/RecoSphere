@@ -25,7 +25,8 @@ class ModelManager:
         self.current = Recommender(cfg, **self.source.materialize(target))
         self.current_key, self.current_version = target.key, target.version
         M.set_model(None, None, self.current.model_run, self.current.emb_version)
-        self.experiments = ExperimentManager(cfg, Recommender, self.current.store)
+        self.experiments = ExperimentManager(cfg, Recommender, self.current.store, production=self._production,
+                                             fetch_run=getattr(self.source, "fetch_run", None))
         self._lock = threading.Lock()                 # one reload at a time per worker
         self._stop = threading.Event()
         self.reloads, self.last_error, self.last_check = 0, None, None
@@ -34,6 +35,12 @@ class ModelManager:
         if cfg.watch_seconds > 0:
             self._thread = threading.Thread(target=self._watch, name="model-watch", daemon=True)
             self._thread.start()
+
+    def _production(self) -> dict:
+        """What this engine serves as production right now (the A/B control arm), from the live model."""
+        c = self.current
+        return {"key": self.current_key, "run_id": c.model_run, "model_dir": c.model_dir,
+                "gold_dir": getattr(c, "gold_dir", self.cfg.gold)}
 
     def reload(self, reason: str, force: bool = False) -> dict:
         if not self._lock.acquire(blocking=False):

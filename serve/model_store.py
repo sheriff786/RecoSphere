@@ -86,6 +86,16 @@ class S3Source:
             raise ModelUnavailable(str(e)) from None
         return {"model_dir": model_dir, "gold_dir": gold_dir, "run_id": t.run_id}
 
+    def fetch_run(self, run_id: str) -> dict:
+        """Any published run (not only production), verified: an A/B treatment arm `runs/<id>` that was trained on
+        another machine. -> Recommender kwargs."""
+        from pipeline.storage import IntegrityError
+        try:
+            model_dir, gold_dir = self.reg.fetch_run(run_id, self.cache)
+        except IntegrityError as e:
+            raise ModelUnavailable(str(e)) from None
+        return {"model_dir": model_dir, "gold_dir": gold_dir, "run_id": run_id}
+
 
 def pipeline_paths(cfg: ServeConfig):
     """pipeline Paths for the pointer THIS engine follows (admin rollback, production history): same category and,

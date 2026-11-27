@@ -16,9 +16,12 @@ Assignment: bucket = sha256(salt + ":" + user_id) mod 10,000 -> arm by cumulativ
   - salted: a user's arm in this experiment says nothing about their arm in the last one
   - by USER, not by request: a user must see one consistent experience, and the analysis unit = user
 
-The arm named "control" is always "whatever production.json points to" (follows hot-swaps). Other arms
-are pinned at experiment start: a run folder, or `production` = a pinned copy of today's production with
-serving overrides (a POLICY test, e.g. new_item_slots: 0). Do not promote models during an experiment:
+The arm named "control" is always "whatever the engine serves as production" (follows hot-swaps). Other arms
+are pinned at experiment start: a run folder, or `production` = a pinned copy of the model the engine serves at
+that moment, with serving overrides (a POLICY test, e.g. new_item_slots: 0). "The model the engine serves" comes
+from ModelManager (P2: local production.json OR the S3 registry), never from re-reading a local file: with
+MODEL_REGISTRY=s3 a local production.json may name another model. A `runs/<id>` arm missing on this disk is fetched
+from the registry (verified) when the engine runs in S3 mode. Do not promote models during an experiment:
 the arms would change under you. /health warns if production moved since the experiment started. If a treatment model fails to load, the experiment is DISABLED (all traffic ->
 control) and /health says why: an experiment must never take the site down.
 """
@@ -78,12 +81,34 @@ class Experiment:
 class ExperimentManager:
     """Loads the treatment-arm Recommenders next to production; re-reads the config when it changes."""
 
-    def __init__(self, serve_cfg, recommender_cls, store):
+    def __init__(self, serve_cfg, recommender_cls, store, production=None, fetch_run=None):
+        """production(): what the engine serves now -> {key, run_id, model_dir, gold_dir} (ModelManager passes it).
+        fetch_run(run_id) -> Recommender kwargs for a run not on this disk (S3 mode), else None."""
         self.serve_cfg, self.cls, self.store = serve_cfg, recommender_cls, store
+        self.production = production or self._local_production
+        self.fetch_run = fetch_run
         self.path = Path(os.environ.get("EXPERIMENT_CONFIG", "experiments/active.yaml"))
         self.exp, self.recs, self.error, self._mtime, self.prod_at_start = None, {}, None, None, None
         self._lock = threading.Lock()
         self.refresh(force=True)
+
+    def _local_production(self) -> dict:
+        d = self.serve_cfg.models                                # Phase 8 behaviour (no ModelManager, e.g. tests)
+        return {"key": str(d), "run_id": None, "model_dir": d, "gold_dir": self.serve_cfg.gold}
+
+    def _arm_model(self, arm: dict, prod: dict) -> dict:
+        """Recommender kwargs for a treatment arm."""
+        if arm["model"] == "production":                         # a pinned copy of what control serves right now
+            return {"model_dir": prod["model_dir"], "gold_dir": prod["gold_dir"], "run_id": prod["run_id"]}
+        mdir = Path(arm["model"])
+        mdir = mdir if mdir.is_absolute() else self.serve_cfg.models_root / mdir
+        if not mdir.exists() and self.fetch_run is not None:     # trained elsewhere: take it from the registry
+            return self.fetch_run(mdir.name)
+        return {"model_dir": mdir}
+
+    @staticmethod
+    def _name(p: dict) -> str:
+        return p.get("run_id") or Path(p["model_dir"]).name
 
     def _stamp(self):
         return self.path.stat().st_mtime if self.path.exists() else None
@@ -103,17 +128,15 @@ class ExperimentManager:
                     self.exp, self.recs, self.error = None, {}, None
                     return {"status": "disabled"}
                 exp, recs = Experiment(raw), {}
-                self.prod_at_start = self.serve_cfg.models
+                prod = self.production()
                 for arm in exp.arms:
                     if arm["name"] == "control":
                         continue
-                    mdir = self.prod_at_start if arm["model"] == "production" else Path(arm["model"])
-                    mdir = mdir if mdir.is_absolute() else self.serve_cfg.models_root / mdir
                     cfg = replace(self.serve_cfg, new_item_slots=int(arm.get("new_item_slots", self.serve_cfg.new_item_slots)))
-                    rec = self.cls(cfg, store=self.store, model_dir=mdir)
+                    rec = self.cls(cfg, store=self.store, **self._arm_model(arm, prod))
                     rec.smoke_test()
                     recs[arm["name"]] = rec
-                self.exp, self.recs, self.error = exp, recs, None
+                self.exp, self.recs, self.error, self.prod_at_start = exp, recs, None, prod
                 log.info("experiment '%s' active: %s", exp.name,
                          ", ".join(f"{a['name']}={a['model']}@{a['traffic']:.0%}" for a in exp.arms))
                 return {"status": "active", "experiment": exp.name}
@@ -141,13 +164,18 @@ class ExperimentManager:
     def info(self) -> dict:
         e = self.exp
         warn = None
-        if e is not None and self.serve_cfg.models != self.prod_at_start:
-            warn = (f"production changed during the experiment ({self.prod_at_start.name} -> "
-                    f"{self.serve_cfg.models.name}): control arm is now a different model")
+        now = self.production() if e is not None else None
+        if e is not None and self.prod_at_start is not None and now["key"] != self.prod_at_start["key"]:
+            warn = (f"production changed during the experiment ({self._name(self.prod_at_start)} -> "
+                    f"{self._name(now)}): control arm is now a different model")
         return {"experiment": None if e is None else {"name": e.name, "salt": e.salt,
                                                       "arms": [{k: a.get(k) for k in ("name", "model", "traffic", "new_item_slots")}
                                                                for a in e.arms]},
-                "experiment_error": self.error, "experiment_warning": warn}
+                "experiment_error": self.error, "experiment_warning": warn,
+                # what each arm actually serves (a wrong model here is otherwise invisible)
+                "experiment_models": None if e is None else {
+                    "control": {"model_run": self._name(now), "model_dir": str(now["model_dir"])},
+                    **{n: {"model_run": r.model_run, "model_dir": str(r.model_dir)} for n, r in self.recs.items()}}}
 
 
 class ExposureLogger:

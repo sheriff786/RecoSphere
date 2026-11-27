@@ -37,7 +37,12 @@ one client, not the phase E load test). A corrupted run promoted as v5 was refus
 manifest says 6556800`), v4 kept serving, admin rollback -> v6. That real run found a bug the moto tests missed:
 after rolling back to the run already served, `production_version` stayed old and the refused run's error stayed
 on `/health`; fixed (`_same_as_current`) and pinned by a test that fails without the fix.
-Not covered yet: A/B treatment arms (`experiments/active.yaml`) still load from local run folders.
+A/B treatment arms (fixed 2026-11-28): a `production` arm used to load the LOCAL production.json's model even when
+the engine served the S3 pointer, and the "production moved" warning compared local files too, so after an S3
+promotion an experiment would silently compare two different models. Now `ExperimentManager` asks `ModelManager`
+what it serves (`_production()`), a `runs/<id>` arm missing on disk is fetched from the registry, and `/health`
+shows `experiment_models`. Tests fail without the fix (mutation); the real engine on AWS shows both arms on the
+registry cache.
 
 Phase B (2026-11-19): `pipeline/pointer.py` = LocalPointer (unchanged files) | S3Pointer, chosen by
 `MODEL_REGISTRY=local|s3` (opt-in; a leftover S3_ENDPOINT_URL does not move production). The pointer object is the
