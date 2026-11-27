@@ -2,7 +2,12 @@
 
 A production-style multi-stage recommender, built end to end from raw data to monitored, A/B-testable
 serving. It runs on Amazon Reviews 2023 (`Video_Games`: 814k interactions, 95k users, 25.6k games after
-5-core).
+5-core), with a game-streaming storefront on top (**RecoSphere Play**, `web/`).
+
+![RecoSphere Play: home feed for a new user after three onboarding picks](docs/img/app_home.jpg)
+
+<sub>A new user after three onboarding picks; the feed is the real model's output. "Why this?" turns the ranker's
+SHAP values into reasons. Covers are the products' own images from the Amazon metadata.</sub>
 
 ```
 raw .jsonl ─▶ PySpark bronze/silver/gold ─▶ two-tower (ID + MiniLM text) ─▶ FAISS top-200 ┐
@@ -32,6 +37,20 @@ online:   FastAPI + Redis · hot model swap · A/B assignment + exposure/click l
 
 Full write-up with every number, method and incident: **[REPORT.md](REPORT.md)**.
 
+## Platform (beyond the model)
+
+| Layer | What runs | Evidence |
+|---|---|---|
+| App data (P1) | `app_api/`: FastAPI + SQLAlchemy + Alembic on Postgres (Neon): accounts, revocable sessions, library, plays, "Not interested", admin audit log | e2e on a throwaway database in CI; an engine restart no longer forgets users (the library is replayed, tested by killing the engine between two Playwright phases) |
+| Model registry (P2) | `pipeline/storage.py` + `pointer.py`, `serve/model_store.py`: immutable runs + gold snapshots with sha256 manifests on any S3; production pointer updated by compare-and-swap; engines fetch, verify, hot-swap | runs on **AWS S3** (CI: SeaweedFS). The engine served from S3 answered 301/301 users identically to the local model; a corrupted run was refused while the old model kept serving |
+| Product | real covers + gallery for 25,611 of 25,612 items, rows filtered to games, "Not interested", A/B arms pinned to the served model | screenshots above and below |
+
+![Game page: real cover, why this game, more like this](docs/img/app_game.jpg)
+
+Design docs: [architecture + gap analysis](docs/platform/ARCHITECTURE.md) · [P1 Postgres](docs/platform/P1_ROADMAP.md) ·
+[P2 model registry](docs/platform/P2_ROADMAP.md) · [P3 event bus (design)](docs/platform/P3_EVENT_BUS.md) ·
+[DB schema](DB_SCHEMA.md)
+
 ## Repository
 
 | Path | What |
@@ -39,8 +58,10 @@ Full write-up with every number, method and incident: **[REPORT.md](REPORT.md)**
 | `notebooks/01–06` | research: ingestion, split, two-tower, ANN, ranker, beyond-accuracy |
 | `baselines/`, `eval/metrics.py` | baselines; one metric implementation used everywhere |
 | `retrieval/two_tower.py`, `ranking/pipeline.py` | model + feature code shared by training and serving (no skew) |
-| `pipeline/` | `run.py` (steps), `gate.py` (bootstrap gate, promote, rollback), `tracking.py` (MLflow), `replay.py` (time travel) |
-| `serve/` | FastAPI app, feature store (memory/Redis), hot swap, experiments, `/metrics`, parity check, product API (`product.py`) |
+| `pipeline/` | `run.py` (steps), `gate.py` (bootstrap gate, promote, rollback), `tracking.py` (MLflow), `replay.py` (time travel), `storage.py` + `pointer.py` (S3 model registry) |
+| `serve/` | FastAPI app, feature store (memory/Redis), hot swap, experiments, `/metrics`, parity check, product API (`product.py`), model source (`model_store.py`: local or S3) |
+| `app_api/` | user data service: SQLAlchemy models, Pydantic schemas, services, routers, Alembic migrations (Postgres / Neon) |
+| `data/*.py` | data prep + catalog helpers: item types (game/accessory), title families, covers (`item_media.py`) |
 | `web/` | **RecoSphere Play**: Next.js game-streaming storefront on the engine (signup + cold start, personalized rows, "Why this?" from SHAP, simulated streaming that updates the feed live, admin with A/B + rollback) ([README](web/README.md)) |
 | `ab/` | traffic simulator, statistics (SRM, CUPED, power, peeking, interleaving), analysis report ([docs/AB_TESTING.md](docs/AB_TESTING.md)) |
 | `infra/compose/` | `docker-compose.yml` (app, engine, Redis, Prometheus, Grafana) |

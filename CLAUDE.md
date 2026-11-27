@@ -115,5 +115,7 @@ E2E_PG_URL=<server url> make e2e-synthetic   # throwaway stack + throwaway DB (d
   re-fetching after a write returns the OLD answer; redirect (new request) instead.
 
 ## Next
-P0 (foundation) is done. See `docs/HANDOFF.md` → Phase **P1 (Postgres)**. Target layout: `docs/platform/REPO_STRUCTURE.md`.
+Done: P0, P0.5 items 1-3, P1 A-G (Postgres via app_api), P2 A-D (S3 model registry, live on AWS S3). The open work, in
+order, is in `docs/HANDOFF.md` (cleanup + docs, P2 phase E, trailers, P3 event bus per `docs/platform/P3_EVENT_BUS.md`).
+Target layout: `docs/platform/REPO_STRUCTURE.md`.
 Build cycle per phase: concept (Hinglish) → code → unit tests → integration test → automated demo → commit + CI green.

@@ -203,7 +203,43 @@ The analyzer now refuses to decide when MDE > 10%.
 predict whether a user returns and clicks during the test window. CUPED needs the same metric measured in a
 pre-period (past clicks), which simulated users do not have.
 
-## 9. Incidents and what they changed
+## 9. Platform: app data, model registry, product (P1, P2)
+
+**App data on Postgres (P1).** User data moved from the web app's SQLite to `app_api/` (FastAPI + SQLAlchemy 2 +
+Alembic) on Neon (managed Postgres, us-east-1). Sessions are server-side rows, so logout revokes (an e2e test puts the
+old cookie back and is sent to /login). A play start is one SQL statement (data-modifying CTEs) and idempotent per
+client event id. Measured from the laptop in India, real HTTP, keep-alive: one Neon round trip ~265 ms; `GET /auth/me`
+292 ms (median of 7); `GET /library` 603 ms; `POST /plays/start` 605 ms; `POST /auth/login` 2,469 ms (median of 3:
+~6 round trips + bcrypt; too slow, open). Tests and e2e never touch the real database: rolled-back transactions and
+throwaway databases (`recosphere_e2e_*`), dropped at the end.
+
+**The engine's user history is a cache of Postgres.** After an engine restart (memory store) app users were strangers.
+The web app now replays the library (`POST /users/{id}/history`, the same dedup as `/event`) on login and on the
+home page when the engine has no history. Proved by an e2e that kills the engine between two Playwright phases and
+checks the engine really forgot both users first.
+
+**Model registry on S3 (P2).** A run is an immutable prefix with a sha256 manifest written last; the gold snapshot the
+model was trained with travels with it under its own content hash. The production pointer is moved by
+compare-and-swap (`If-Match`; a concurrent promotion gets HTTP 412, checked on SeaweedFS, moto and AWS). Engines poll
+the pointer, download into a temp folder, verify every file, load, smoke-test and swap; anything else keeps the old
+model serving. Single runs unless stated:
+
+| Check | Result |
+|---|---|
+| production run round trip (SeaweedFS, localhost) | 10 + 8 files (60.9 + 54.2 MB) byte-identical; publish 4.2 s, fetch 1.5 s, cached 0.5 s |
+| live swap on the real engine (one sequential client) | reload start to swap 2.6 s (fetch + verify + load + smoke test); 9,056 requests across the swap, all 200 (p50 19.3 ms, p99 34.7 ms, max 483.7 ms) |
+| corrupted run promoted | refused (`item_emb.npy: got 7 bytes ... manifest says 6556800`), previous version kept serving |
+| local model vs model served from the registry | 301/301 users identical (item ids, scores, source) on SeaweedFS and again on AWS S3 |
+| AWS S3 (ap-southeast-2) from the laptop | history migrated: 175.7 MB in 56 s; engine ready from a cold cache in 49 s |
+
+Not done yet: two engine replicas swapping under load with 0 failed requests (P2 phase E); the swap numbers above
+come from one engine and one client.
+
+**Product.** Real covers and galleries for 25,611 of 25,612 items from the Amazon metadata (matched by item id,
+URLs allowlisted to Amazon's image CDN; presentation only, not a feature). "Not interested" is a serving filter after
+ranking, like the game/accessory filter, so scores and the "Why this?" top-10 stay consistent without retraining.
+
+## 10. Incidents and what they changed
 
 | Incident | Cause | Fix |
 |---|---|---|
@@ -214,9 +250,13 @@ pre-period (past clicks), which simulated users do not have.
 | Parity check failed on real data | LightGBM split thresholds amplified 1e-7 float differences | Two-level parity: exact features + explained near-ties end to end |
 | 1 worker plateaued at ~430 RPS at 20% CPU | GIL | Multi-worker + Redis + a load lock so only one worker bootstraps |
 | First real-data A/B lost 74% of visits | Simulator opened a new TCP connection per request → Windows ephemeral-port exhaustion (WinError 10048) | Keep-alive connection per thread + retries; warn if >1% of visits fail |
+| A/B treatment arm served a different model than control after the move to S3 | The arm and the "production moved" warning read the local `production.json`, the engine followed the S3 pointer | Arms ask the model manager what it serves; `/health` shows each arm's model; caught in review before any S3 promotion |
+| App users lost their feed after an engine restart | Engine history lived only in memory; Postgres had the library | Library replay on login/home (P1 F); e2e kills the engine between two phases |
+| Replay looked fine but the home page still showed the old feed | Next.js memoizes identical GET fetches within one render, so the re-fetch returned the stale answer | Redirect after the replay (a new request); found by the restart e2e |
+| AWS IAM user denied every S3 call | A permissions boundary (`AmazonS3FilesFullAccess`, the "S3 Files" service, not `s3:*`) was set at creation | Boundary removed; the error message names the boundary, read it before changing policies |
 | First real-data A/B said "SHIP" (+35% clicks, p = 0.02) | 5,111 users, MDE 39.5%: an underpowered "significant" result overstates the effect (type-M); interleaving on the same users found nothing (p = 0.72); coverage dropped 9% with no guardrail | Decision now requires MDE ≤ 10% (else "no decision" + users needed); coverage and new-item-share guardrails added |
 
-## 10. Limitations
+## 11. Limitations
 
 - Reviews are a proxy for purchases. The 5-core keeps only the 3.4% most active users, and the k-core is
   computed on the full timeline (mild leakage, kept for benchmark comparability).
@@ -226,7 +266,12 @@ pre-period (past clicks), which simulated users do not have.
 - A/B effects are simulated (one visit per user, no novelty or counterfactual interest). Interleaving
   showed no sensitivity gain here, because within-user click noise dominates. CUPED had no pre-period
   metric to work with.
-- Not yet run on the laptop: the Docker monitoring stack and GitHub CI.
+- Not yet run on the laptop: the Docker monitoring stack. The Docker images have not been built since P1 (Docker does
+  not run on the laptop at the moment).
+- Login through app_api takes ~2.5 s from India to Neon us-east-1 (round trips + bcrypt); not optimised yet.
+- Covers are linked from Amazon's CDN, not copied: they belong to Amazon/the publishers and can disappear; the app
+  then falls back to generated covers.
+- Multi-replica serving from the registry (two engines swapping under load) is designed but not yet measured.
 
 ## Reproduce
 
