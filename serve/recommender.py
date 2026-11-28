@@ -24,8 +24,10 @@ import polars as pl
 import scipy.sparse as sp
 import torch
 
+from data.catalog_fields import first_available
 from data.item_media import load_item_media
 from data.item_types import load_item_types
+from data.title_family import families
 from ranking.pipeline import (FEATS, TIE_MARGIN, UserBlock, assemble, build_item_state, make_context,
                               new_item_slots, recent_popularity, tie_safe_top)
 from retrieval.two_tower import PAD, embed_users, load_two_tower
@@ -71,6 +73,10 @@ class Recommender:
         # pictures for the app (data/item_media.py): presentation only, never a feature. The run's gold snapshot may
         # predate the file, so the local gold folder is the fallback.
         self.media, self.item_media_source = load_item_media([G, cfg.gold], self.item_ids)
+        # one key per game across its Amazon listings ("FF7 Remake" / "... Deluxe Edition" / "(PS4)"): the same
+        # function the app catalog uses (Neon games.title_family). Serving filter only, never a feature.
+        years = [(lambda d: d.year if d else None)(first_available(int(t))) for t in self.dfa_ts]
+        _, self.family = np.unique(np.array(families(self.titles, years), dtype=object), return_inverse=True)
 
         self.model, ck, dfa_t = load_two_tower(M / "two_tower.pt", G, "cpu")
         self.hist_len = ck["cfg"]["hist_len"]
@@ -203,14 +209,26 @@ class Recommender:
         timings["ranker"] = time.perf_counter() - t
         return (items, scores, X) if return_features else (items, scores)
 
-    def keep(self, iids: np.ndarray, item_type: str | None, exclude: np.ndarray | None = None) -> np.ndarray:
-        """iids (order kept) whose item_type matches (all when None) and that are not in `exclude` (the user's
-        "Not interested" games, P1 phase G). Serving filters AFTER ranking: scores and features never change."""
+    def keep(self, iids: np.ndarray, item_type: str | None, exclude: np.ndarray | None = None,
+             dedup: bool | None = None) -> np.ndarray:
+        """iids (order kept) whose item_type matches (all when None), that are not in `exclude` (the user's
+        "Not interested" games, P1 phase G) and, with dedup (default: DEDUP_EDITIONS), only the FIRST edition of each
+        game. Serving filters AFTER ranking: scores and features never change."""
+        dedup = self.cfg.dedup_editions if dedup is None else dedup
         if item_type is not None:
             iids = iids[self.item_type[iids] == item_type]
         if exclude is not None and len(exclude):
-            iids = iids[~np.isin(iids, exclude)]
+            # "Not interested" in a game hides all its editions when editions are deduped (not just that listing)
+            iids = (iids[~np.isin(self.family[iids], self.family[exclude])] if dedup
+                    else iids[~np.isin(iids, exclude)])
+        if dedup:
+            iids = self.first_per_family(iids)
         return iids
+
+    def first_per_family(self, iids: np.ndarray) -> np.ndarray:
+        """Order kept; a later edition of a game already in the list is dropped (the list then fills from below)."""
+        _, first = np.unique(self.family[iids], return_index=True)
+        return iids[np.sort(first)]
 
     def iids(self, item_ids) -> np.ndarray:
         """Internal ids of the known item ids (unknown ones dropped)."""

@@ -78,8 +78,10 @@ The main endpoint: the top-k games for a user.
    `n_tt` + recent-popularity top `n_pop`, seen items removed.
 5. **Features + ranking**: `ranking/pipeline.py: assemble` builds the 22 features (the same code as training:
    parity), LightGBM LambdaRank scores them, ties broken by item id.
-6. **Type filter + re-rank**: with `item_type`, other types are dropped from the ranked list (order kept);
-   then `new_item_slots` makes sure up to `NEW_ITEM_SLOTS` (default 2) new items are in the top-k, taken from
+6. **Type filter + edition dedup + re-rank**: with `item_type`, other types are dropped from the ranked list
+   (order kept); `exclude` drops the user's "Not interested" games; with `DEDUP_EDITIONS=1` (default) only the
+   best-ranked edition of each game stays (`data/title_family.py`: "FF7 Remake", "... Deluxe Edition" and "(PS4)" are
+   one game) and `exclude` hides every edition of a hidden game; then `new_item_slots` makes sure up to `NEW_ITEM_SLOTS` (default 2) new items are in the top-k, taken from
    the top 100 of that list. If none of those 100 is new, fewer appear. A user without history gets the
    fallback list, filtered the same way.
 7. **Logging**: Prometheus counters/histograms (`serve/metrics.py`); with `EXPOSURE_DIR` set, one JSON line
@@ -199,7 +201,8 @@ Games closest to one game. Query: `k` (12, 1-50), `user_id` (optional: exclude t
 user's "Not interested" games, at most 500).
 
 **How it works:** `Product.similar`: cosine similarity of the two-tower item embeddings (the vectors FAISS
-serves). Unknown item → `404`. Response: `{"item_id", "items": [card + "similarity", ...]}`.
+serves). With `DEDUP_EDITIONS=1` other editions of the same game are left out and each game appears once. Unknown
+item → `404`. Response: `{"item_id", "items": [card + "similarity", ...]}`.
 
 ### GET `/users/demo`
 Real dataset players for "explore as a real player". Query: `k` (12, 1-50).
@@ -504,6 +507,7 @@ The first admin is created outside HTTP: `ADMIN_PASSWORD=... python -m app_api.c
 | 2026-11-15 | First version: 15 engine endpoints, 9 web API routes. |
 | 2026-11-17 | P1 phase A: new service app_api (section 3) with `GET /health`. |
 | 2026-11-17 | P1 phase D: app_api auth, library, plays, feedback and admin audit routes; service token + session id headers. |
+| 2026-11-28 | Edition dedup (`DEDUP_EDITIONS`, default on) in `/recommend`, `/explain`'s top 10, `/catalog/popular`, `/catalog/similar`, `/users/{id}/fresh`; `exclude` hides every edition; history is not deduped. |
 | 2026-11-28 | `/health` gets `experiment_models`; A/B `production` arms follow the engine's own model (S3 mode), not the local `production.json`. |
 | 2026-11-19 | Cards get `image` (real cover); `/catalog/items` also `image_hires` + `gallery`; `/health` gets `item_media`. |
 | 2026-11-19 | P2 phase C: `/health` gets `model_source` + `production_version`; with `MODEL_REGISTRY=s3` the engine serves the S3 pointer's run (fetched + verified) and `/admin/rollback` moves the S3 pointer. |

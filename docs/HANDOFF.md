@@ -25,8 +25,9 @@ See `CLAUDE.md` → Commands. Engine from AWS: load the `S3_*` lines of `.env`, 
 BOTH the pipeline and the engine, or their pointers disagree.
 
 ## Open work, in the agreed order
-1. **Cleanup and docs (P0.5 items 4–6 + P1 phase H)**: README screenshots ✅ (this update); next: dedup editions in rows
-   ("FF7 Remake" vs "FF7 Remake Deluxe"), remove SQLite leftovers (`better-sqlite3`, `web/db/migrate.mjs`,
+1. **Cleanup and docs (P0.5 items 4–6 + P1 phase H)**: README screenshots ✅; edition dedup ✅ (rows and
+   "More like this": repeats 30/300 top-20 lists → 0, same-game editions in "More like this" 24/200 pages → 0);
+   next: remove SQLite leftovers (`better-sqlite3`, `web/db/migrate.mjs`,
    `check_schema.mjs`; move `001_init.sql` into `app_api/`), ADRs. Docker images: build in CI (Docker does not run on
    the laptop now).
 2. **P2 phase E**: two engine replicas from S3 + load + a promotion → both swap, 0 failed requests (measured). Engine

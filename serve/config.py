@@ -21,6 +21,7 @@ class ServeConfig:
     force_reload: bool
     watch_seconds: float       # poll production.json this often and hot-swap on change (0 = off)
     admin_token: str | None    # if set, POST /admin/reload needs header X-Admin-Token
+    dedup_editions: bool = True  # one edition per game (data/title_family.py) in rows; a serving filter
 
     @classmethod
     def from_env(cls) -> "ServeConfig":
@@ -34,6 +35,7 @@ class ServeConfig:
             force_reload=os.environ.get("FORCE_RELOAD", "0") == "1",
             watch_seconds=float(os.environ.get("MODEL_WATCH_SECONDS", 10)),
             admin_token=os.environ.get("ADMIN_TOKEN") or None,
+            dedup_editions=os.environ.get("DEDUP_EDITIONS", "1") != "0",
         )
 
     @property

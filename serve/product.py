@@ -102,7 +102,8 @@ class Product:
         With history: by taste = user-tower vector . item vector (the model's tt_score; read-only, no ranker:
         its strongest features are popularity windows, all 0 for new items). Without history: newest first
         (first-available date), because popularity cannot order items nobody has played yet."""
-        new = self.rec.keep(np.flatnonzero(self.rec.items.is_new), item_type, self.rec.iids(exclude))
+        new = self.rec.keep(np.flatnonzero(self.rec.items.is_new), item_type, self.rec.iids(exclude), dedup=False)
+        dedup = (lambda o: self.rec.first_per_family(o)) if self.rec.cfg.dedup_editions else (lambda o: o)
         r = self.rec.store.get(user_id)[1] if user_id else None
         if r is not None and r["n_hist"] > 0:
             new = new[~np.isin(new, r["seen"])]
@@ -111,11 +112,11 @@ class Product:
             H[0, self.rec.hist_len - len(h):] = h
             u = embed_users(self.rec.model, H)[0]
             taste = (self.rec.V[new] @ u).astype(np.float32)
-            top = tie_safe_top(new, taste, k)
+            top = dedup(tie_safe_top(new, taste, len(new)))[:k]     # best edition of each game, by taste
             score = dict(zip(new.tolist(), taste.tolist()))
             return "taste", [{**self._meta(int(i)), "score": round(float(score[int(i)]), 5)} for i in top]
         dfa = self.rec.dfa_ts[new].astype(np.float64)
-        top = new[np.lexsort((new, -np.where(dfa > 0, dfa, -np.inf)))][:k]     # unknown date last, ties by id
+        top = dedup(new[np.lexsort((new, -np.where(dfa > 0, dfa, -np.inf)))])[:k]   # unknown date last, ties by id
         return "newest", [self._meta(int(i)) for i in top]
 
     # ------------------------------------------------------------------ search
@@ -145,11 +146,18 @@ class Product:
         if exclude:
             ex = [self.rec.iid_of[x] for x in exclude if x in self.rec.iid_of]
             sims[ex] = -np.inf
-        k = min(k, int(np.isfinite(sims).sum()))
-        if k <= 0:
+        dedup = self.rec.cfg.dedup_editions
+        if dedup:                                    # "more like FF7 Remake" must not be FF7 Remake Deluxe
+            sims[self.rec.family == self.rec.family[i]] = -np.inf
+        n = int(np.isfinite(sims).sum())
+        pool = min(n, k * 4 if dedup else k)         # room to drop repeated editions and still fill k
+        if min(k, n) <= 0:
             return []
-        top = np.argpartition(-sims, k - 1)[:k]
-        top = top[np.argsort(-sims[top])]
+        top = np.argpartition(-sims, pool - 1)[:pool]
+        top = top[np.argsort(-sims[top], kind="stable")]
+        if dedup:
+            top = self.rec.first_per_family(top)
+        top = top[:k]
         return [{**self._meta(int(j)), "similarity": round(float(sims[j]), 3)} for j in top]
 
     # ------------------------------------------------------------------ user
@@ -157,7 +165,7 @@ class Product:
         _, r = self.rec.store.get(user_id)
         if r is None:
             return []
-        newest_first = self.rec.keep(np.array(r["hist"][::-1], dtype=np.int64), item_type)
+        newest_first = self.rec.keep(np.array(r["hist"][::-1], dtype=np.int64), item_type, dedup=False)  # as played
         return [self._meta(int(i)) for i in newest_first[:k]]
 
     def demo_users(self, k=12, min_hist=8):

@@ -79,6 +79,9 @@ E2E_PG_URL=<server url> make e2e-synthetic   # throwaway stack + throwaway DB (d
   and new-item share; keep-alive HTTP in simulators (Windows port exhaustion).
 - **Pictures are presentation, not a feature:** `gold/item_media.parquet` (Amazon CDN links by item id, allowlisted to
   m.media-amazon.com) feeds the cards' `image`; never add it to the ranker. Missing/broken -> generated cover.
+- **Edition dedup is a serving filter, not a feature:** `Recommender.family` from `data/title_family.py` (the same key
+  as Neon `games.title_family`); `keep()` keeps the first (best-ranked) edition per game, "More like this" drops the
+  query game's own editions, "Not interested" hides the whole family; history is never deduped. `DEDUP_EDITIONS=0` off.
 - **Item types are a serving filter, not a feature:** the model still ranks accessories (it learned Amazon
   purchases); the app asks for `item_type=game` everywhere (`web/lib/engine.ts` defaults). Never add item_type
   to the ranker without retraining + the gate. Rules + audit: `data/item_types.py`.

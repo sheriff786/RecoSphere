@@ -67,7 +67,7 @@ def test_replay_equals_one_by_one_events():
     assert b.store.get("app:u")[1]["last"] == 1000                   # no ts -> the engine's frozen clock t_ref
 
 
-def _fake_ranker(new_item_slots=0):
+def _fake_ranker(new_item_slots=0, family=None, dedup=True):
     """A Recommender minus the model: fixed candidate scores, so recommend()'s serving steps run for real."""
     from types import SimpleNamespace
     from serve.recommender import Recommender
@@ -78,10 +78,11 @@ def _fake_ranker(new_item_slots=0):
         titles=[f"T{i}" for i in range(n)], iid_of={f"I{i}": i for i in range(n)},
         fallback=np.arange(n - 1, -1, -1, dtype=np.int64),
         items=SimpleNamespace(is_new=np.array([False] * 8 + [True] * 4)),
-        cfg=SimpleNamespace(new_item_slots=new_item_slots),
+        cfg=SimpleNamespace(new_item_slots=new_item_slots, dedup_editions=dedup),
+        family=np.arange(n) if family is None else np.asarray(family),   # default: every item its own game
         store=SimpleNamespace(get=lambda u: (0, {"n_hist": 1}) if u == "known" else (None, None)),
         score_candidates=lambda rec, timings: (items, scores))
-    for m in ("keep", "iids", "recommend"):
+    for m in ("keep", "iids", "recommend", "first_per_family"):
         setattr(e, m, getattr(Recommender, m).__get__(e))
     return e
 
@@ -99,3 +100,29 @@ def test_exclude_only_removes_the_hidden_games():
     assert ids(s.recommend("known", k=5, item_type="game", exclude=["I8"])) == ["I0", "I1", "I2", "I3", "I9"]
     # the popular fallback (no history) honours it too
     assert ids(e.recommend("nobody", k=3, exclude=["I11"])) == ["I10", "I9", "I8"]
+
+
+# I0..I11 ranked best -> worst. Editions of one game share a family: I1 = edition of I0, I4 = edition of I2,
+# I9 = edition of I8 (I8/I9 are new).
+FAM = [0, 0, 2, 3, 2, 5, 6, 7, 8, 8, 10, 11]
+
+
+def test_one_edition_per_game_in_a_row_and_the_row_refills():
+    ids = lambda r: [x["item_id"] for x in r["items"]]
+    e = _fake_ranker(family=FAM)
+    assert ids(e.recommend("known", k=5, item_type="game")) == ["I0", "I2", "I3", "I5", "I6"]   # I1, I4 dropped
+    off = _fake_ranker(family=FAM, dedup=False)                                               # DEDUP_EDITIONS=0
+    assert ids(off.recommend("known", k=5, item_type="game")) == ["I0", "I1", "I2", "I3", "I4"]
+    # new-item slots see the deduped list: one new edition of game 8, not two
+    s = _fake_ranker(new_item_slots=2, family=FAM)
+    assert ids(s.recommend("known", k=5, item_type="game")) == ["I0", "I2", "I3", "I5", "I8"]
+    # the popular fallback too
+    assert ids(e.recommend("nobody", k=3)) == ["I11", "I10", "I9"]                            # I8 = edition of I9
+
+
+def test_not_interested_hides_every_edition_of_the_game():
+    ids = lambda r: [x["item_id"] for x in r["items"]]
+    e = _fake_ranker(family=FAM)
+    assert ids(e.recommend("known", k=4, item_type="game", exclude=["I0"])) == ["I2", "I3", "I5", "I6"]   # not I1
+    off = _fake_ranker(family=FAM, dedup=False)                       # without dedup: only that listing goes
+    assert ids(off.recommend("known", k=4, item_type="game", exclude=["I0"])) == ["I1", "I2", "I3", "I4"]
